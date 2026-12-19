@@ -6,8 +6,9 @@ import { Button } from "@/components/ui/button";
 import { WorkoutBadge } from "@/components/ui/workout-badge";
 import { SportTag } from "@/components/ui/sport-tag";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowLeft, Trash2, Pencil, Clock, Star, Bike, Heart, Mountain, Timer, MapPin, Wind, Droplets, Thermometer } from "lucide-react";
+import { ArrowLeft, Trash2, Pencil, Clock, Star, Bike, Heart, Mountain, Timer, MapPin, Wind, Droplets, Thermometer, Link2 } from "lucide-react";
 import { format } from "date-fns";
+import { buildSupersetGroups } from "@/lib/supersets";
 
 function kmhToBft(kmh: number): number {
   const thresholds = [1, 5.5, 11.9, 19.7, 28.7, 38.8, 49.9, 61.8, 74.6, 87.4, 102.4, 117.4];
@@ -90,6 +91,7 @@ export default function LogDetailPage() {
   const isBb = log.workoutType === "bodybuilding";
   const isCf = ["amrap", "emom", "rft"].includes(log.workoutType);
   const isCardio = log.workoutType === "cardio";
+  const bbGroups = isBb && Array.isArray(results) ? buildSupersetGroups(results) : [];
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300 max-w-2xl">
@@ -143,23 +145,39 @@ export default function LogDetailPage() {
             <CardTitle className="font-mono text-sm uppercase tracking-wider text-muted-foreground">Sets &amp; Reps</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            {results.map((ex: any, i: number) => (
-              <div key={i} className="space-y-2">
-                <p className="font-bold text-sm">{ex.exerciseName}</p>
-                <div className="space-y-1 pl-4">
-                  {ex.sets?.map((set: any, si: number) => (
-                    <div key={si} className="flex items-center gap-4 font-mono text-sm">
-                      <span className="text-muted-foreground text-xs w-12">Set {si + 1}</span>
-                      <span className="text-foreground">{set.reps} reps</span>
-                      {set.weight > 0 && <span className="text-primary font-bold">{set.weight} kg</span>}
+            {bbGroups.map(group => {
+              const renderExercise = (i: number) => {
+                const ex = results[i];
+                return (
+                  <div key={i} className="space-y-2">
+                    <p className="font-bold text-sm">{ex.exerciseName}</p>
+                    <div className="space-y-1 pl-4">
+                      {ex.sets?.map((set: any, si: number) => (
+                        <div key={si} className="flex items-center gap-4 font-mono text-sm">
+                          <span className="text-muted-foreground text-xs w-12">Set {si + 1}</span>
+                          <span className="text-foreground">{set.reps} reps</span>
+                          {set.weight > 0 && <span className="text-primary font-bold">{set.weight} kg</span>}
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                    {ex.note && (
+                      <p className="font-mono text-sm text-muted-foreground bg-muted/30 rounded px-3 py-2 mt-2">{ex.note}</p>
+                    )}
+                  </div>
+                );
+              };
+
+              if (!group.isSuperset) return renderExercise(group.indices[0]);
+              return (
+                <div key={`superset-${group.indices[0]}`} className="rounded-md border border-primary/40 bg-primary/5 p-3 space-y-3">
+                  <div className="flex items-center gap-1.5">
+                    <Link2 className="h-3.5 w-3.5 text-primary" />
+                    <span className="font-mono text-[10px] uppercase tracking-widest text-primary">{group.label}</span>
+                  </div>
+                  {group.indices.map(renderExercise)}
                 </div>
-                {ex.note && (
-                  <p className="font-mono text-sm text-muted-foreground bg-muted/30 rounded px-3 py-2 mt-2">{ex.note}</p>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </CardContent>
         </Card>
       )}

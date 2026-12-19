@@ -12,26 +12,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { WorkoutBadge } from "@/components/ui/workout-badge";
 import { WorkoutTemplateSelect } from "@/components/ui/workout-template-select";
-import { ArrowLeft, Star, Plus, X, History, Clock, Play, Square, RotateCcw, Minus, Maximize2, PlayCircle, PauseCircle, SkipForward, Check } from "lucide-react";
+import { ArrowLeft, Star, Plus, X, History, Clock, Play, Square, RotateCcw, Minus, Maximize2, PlayCircle, PauseCircle, SkipForward, Check, Link2 } from "lucide-react";
 import { format, parseISO } from "date-fns";
-
-// Type for Wake Lock API
-declare global {
-  interface WakeLockSentinel {
-    release: () => Promise<void>;
-    addEventListener: (type: string, listener: EventListener) => void;
-    removeEventListener: (type: string, listener: EventListener) => void;
-  }
-  interface Navigator {
-    wakeLock?: {
-      request: (type: string) => Promise<WakeLockSentinel>;
-    };
-  }
-}
+import { buildCruiseSequence, buildSupersetGroups, normalizeSupersetFlags, removeExerciseAt, templateExercisesToLogExercises, validateSupersetSets } from "@/lib/supersets";
 
 const WORKOUT_TYPES = ["bodybuilding", "amrap", "emom", "rft", "cardio"];
 
-type ExerciseResult = { exerciseName: string; sets: { reps: number; weight: number }[] };
+type ExerciseResult = { exerciseName: string; sets: { reps: number; weight: number }[]; supersetWithNext?: boolean };
 type PrevSet = { reps: number; weight: number };
 type PrevMap = Record<string, { sets: PrevSet[]; date: string }>;
 
@@ -617,10 +604,7 @@ export default function LogNewPage() {
       try {
         const exs = JSON.parse(initialTemplate.exercises);
         if (Array.isArray(exs) && exs.length > 0) {
-          return exs.map((ex: any) => ({
-            exerciseName: ex.name,
-            sets: Array.from({ length: ex.sets || 3 }, () => ({ reps: ex.reps || 0, weight: ex.weight || 0 }))
-          }));
+          return templateExercisesToLogExercises(exs);
         }
       } catch {}
     }
@@ -630,8 +614,9 @@ export default function LogNewPage() {
   /* Cruise Control state */
   const [isCruiseActive, setIsCruiseActive] = useState(false);
   const [cruiseStep, setCruiseStep] = useState<'restInput' | 'setInput' | 'timer' | 'complete'>('restInput');
-  const [cruiseExerciseIdx, setCruiseExerciseIdx] = useState(0);
-  const [cruiseSetIdx, setCruiseSetIdx] = useState(0);
+  const [cruiseSequenceIdx, setCruiseSequenceIdx] = useState(0);
+  const cruiseSequence = useMemo(() => buildCruiseSequence(bbResults), [bbResults]);
+  const cruiseSlot = cruiseSequence[cruiseSequenceIdx] ?? null;
   const [restSeconds, setRestSeconds] = useState(60);
   const [timerActive, setTimerActive] = useState(false);
   const [timeLeft, setTimeLeft] = useState(0);
@@ -691,10 +676,7 @@ export default function LogNewPage() {
       try {
         const exs = JSON.parse(templateFromList.exercises);
         if (Array.isArray(exs) && exs.length > 0) {
-          setBbResults(exs.map((ex: any) => ({
-            exerciseName: ex.name,
-            sets: Array.from({ length: ex.sets || 3 }, () => ({ reps: ex.reps || 0, weight: ex.weight || 0 }))
-          })));
+          setBbResults(templateExercisesToLogExercises(exs));
         }
       } catch {}
     }
@@ -730,10 +712,7 @@ export default function LogNewPage() {
       try {
         const exs = JSON.parse(fetchedWorkout.exercises);
         if (Array.isArray(exs) && exs.length > 0) {
-          setBbResults(exs.map((ex: any) => ({
-            exerciseName: ex.name,
-            sets: Array.from({ length: ex.sets || 3 }, () => ({ reps: ex.reps || 0, weight: ex.weight || 0 }))
-          })));
+          setBbResults(templateExercisesToLogExercises(exs));
         }
       } catch {}
     }
@@ -763,10 +742,7 @@ export default function LogNewPage() {
           try {
             const exs = JSON.parse(w.exercises);
             if (Array.isArray(exs) && exs.length > 0) {
-              setBbResults(exs.map((ex: any) => ({
-                exerciseName: ex.name,
-                sets: Array.from({ length: ex.sets || 3 }, () => ({ reps: ex.reps || 0, weight: ex.weight || 0 }))
-              })));
+              setBbResults(templateExercisesToLogExercises(exs));
             }
           } catch {}
         }
@@ -789,25 +765,21 @@ export default function LogNewPage() {
 
   /* Timer effect for Cruise Control */
   useEffect(() => {
-    let interval: NodeJS.Timeout | null = null;
-    
-    if (timerActive && !isPaused && timeLeft > 0) {
-      interval = setInterval(() => {
-        setTimeLeft(prev => {
-          if (prev <= 1) {
-            clearInterval(interval!);
-            timerDone();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
+    if (!timerActive || isPaused) return;
+
+    const interval = setInterval(() => {
+      setTimeLeft(prev => Math.max(0, prev - 1));
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [timerActive, isPaused]);
+
+  /* Finish countdown outside the state updater so the step transition is reliable */
+  useEffect(() => {
+    if (timerActive && timeLeft <= 0) {
+      timerDone();
     }
-    
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [timerActive, isPaused, timeLeft]);
+  }, [timerActive, timeLeft]);
 
   /* Wake Lock cleanup */
   useEffect(() => {
@@ -854,7 +826,7 @@ export default function LogNewPage() {
       weightInputRef.current.focus();
       weightInputRef.current.select();
     }
-  }, [cruiseStep]);
+  }, [cruiseStep, cruiseSequenceIdx]);
 
   /* Debounced auto-save when form fields change (1 second delay) */
   useEffect(() => {
@@ -898,35 +870,47 @@ export default function LogNewPage() {
     }
   };
 
-  const nextSetOrRest = () => {
-    const currentExercise = bbResults[cruiseExerciseIdx];
-    const nextSet = cruiseSetIdx + 1;
-    
-    // Check if this is the last set of the last exercise
-    const isLastSetOfExercise = nextSet >= currentExercise.sets.length;
-    const isLastExercise = cruiseExerciseIdx >= bbResults.length - 1;
-    
-    if (isLastSetOfExercise && isLastExercise) {
-      // No more sets or exercises - workout complete
-      setCruiseStep('complete');
+  const fillInputsFromSlot = (slot: typeof cruiseSlot) => {
+    if (!slot) {
+      setCurrentReps('');
+      setCurrentWeight('');
       return;
     }
-    
-    // Always go to timer after a set (unless complete)
+    const targetSet = bbResults[slot.exerciseIdx]?.sets[slot.setIdx];
+    setCurrentReps(String(targetSet?.reps || ''));
+    setCurrentWeight(String(targetSet?.weight || ''));
+  };
+
+  const nextSetOrRest = () => {
+    const nextIdx = cruiseSequenceIdx + 1;
+    const nextSlot = cruiseSequence[nextIdx];
+
+    if (!nextSlot) {
+      setCruiseStep('complete');
+      setIsFullscreenTimer(false);
+      setTimerActive(false);
+      return;
+    }
+
+    setCruiseSequenceIdx(nextIdx);
+
+    const staysInSupersetRound =
+      !!cruiseSlot &&
+      nextSlot.groupIdx === cruiseSlot.groupIdx &&
+      nextSlot.setIdx === cruiseSlot.setIdx;
+
+    if (staysInSupersetRound) {
+      fillInputsFromSlot(nextSlot);
+      setCruiseStep('setInput');
+      setIsFullscreenTimer(false);
+      setTimerActive(false);
+      return;
+    }
+
     setCruiseStep('timer');
     setIsFullscreenTimer(true);
     setTimeLeft(restSeconds);
     setTimerActive(true);
-    
-    // Prepare for next set
-    if (!isLastSetOfExercise) {
-      // More sets in current exercise
-      setCruiseSetIdx(nextSet);
-    } else {
-      // Move to next exercise
-      setCruiseExerciseIdx(cruiseExerciseIdx + 1);
-      setCruiseSetIdx(0);
-    }
   };
 
   const timerDone = () => {
@@ -934,23 +918,14 @@ export default function LogNewPage() {
     setCruiseStep('setInput');
     setIsFullscreenTimer(false);
     setTimerActive(false);
-    // Pre-fill with existing values from the next set
-    if (bbResults.length > 0 && cruiseExerciseIdx < bbResults.length) {
-      const nextSet = bbResults[cruiseExerciseIdx].sets[cruiseSetIdx];
-      if (nextSet) {
-        setCurrentReps(String(nextSet.reps || ''));
-        setCurrentWeight(String(nextSet.weight || ''));
-      } else {
-        setCurrentReps('');
-        setCurrentWeight('');
-      }
-    }
+    fillInputsFromSlot(cruiseSlot);
   };
 
   /* Auto-save for ad-hoc workouts when starting cruise or when fields change */
   const autoSaveLog = async () => {
     if (fromTemplate) return; // Template-based workouts are already saved
     if (!workoutName?.trim()) return; // Don't save empty workouts
+    if (workoutType === "bodybuilding" && validateSupersetSets(bbResults, ex => ex.sets.length)) return null;
     
     try {
       // For cardio, try to geocode location
@@ -1047,77 +1022,71 @@ export default function LogNewPage() {
       .slice(0, 3);
   };
 
+  const openCruise = () => {
+    const supersetError = validateSupersetSets(bbResults, ex => ex.sets.length);
+    if (supersetError) {
+      toast({ title: "Invalid supersets", description: supersetError, variant: "destructive" });
+      return;
+    }
+    if (bbResults.length === 0) {
+      toast({ title: 'No exercises', description: 'Add exercises first', variant: 'destructive' });
+      return;
+    }
+    setIsCruiseActive(true);
+    setCruiseStep('restInput');
+  };
+
   /* Modified startCruise with auto-save for ad-hoc */
   const startCruise = async () => {
+    const supersetError = validateSupersetSets(bbResults, ex => ex.sets.length);
+    if (supersetError) {
+      toast({ title: "Invalid supersets", description: supersetError, variant: "destructive" });
+      return;
+    }
     if (!fromTemplate) {
       await autoSaveLog();
     }
-    setCruiseExerciseIdx(0);
-    setCruiseSetIdx(0);
+    setCruiseSequenceIdx(0);
     setCruiseStep('setInput');
-    // Pre-fill with existing values from the first set
-    if (bbResults.length > 0 && bbResults[0].sets.length > 0) {
-      setCurrentReps(String(bbResults[0].sets[0].reps || ''));
-      setCurrentWeight(String(bbResults[0].sets[0].weight || ''));
-    } else {
-      setCurrentReps('');
-      setCurrentWeight('');
-    }
+    fillInputsFromSlot(cruiseSequence[0] ?? null);
     setTimerActive(false);
     setIsPaused(false);
   };
 
   const saveSet = () => {
+    if (!cruiseSlot) return;
     const reps = parseInt(currentReps) || 0;
     const weight = parseFloat(currentWeight) || 0;
-    
-    setBbResults(prev => {
-      const newResults = [...prev];
-      newResults[cruiseExerciseIdx] = {
-        ...newResults[cruiseExerciseIdx],
-        sets: newResults[cruiseExerciseIdx].sets.map((s, i) => 
-          i === cruiseSetIdx ? { reps, weight } : s
-        )
-      };
-      return newResults;
-    });
-    
+
+    setBbResults(prev => prev.map((ex, ei) =>
+      ei === cruiseSlot.exerciseIdx
+        ? { ...ex, sets: ex.sets.map((s, si) => si === cruiseSlot.setIdx ? { reps, weight } : s) }
+        : ex
+    ));
+
     setCurrentReps('');
     setCurrentWeight('');
   };
 
   const skipSet = () => {
-    const nextSet = cruiseSetIdx + 1;
-    const currentExercise = bbResults[cruiseExerciseIdx];
-    
-    const isLastSetOfExercise = nextSet >= currentExercise.sets.length;
-    const isLastExercise = cruiseExerciseIdx >= bbResults.length - 1;
-    
-    if (isLastSetOfExercise && isLastExercise) {
+    const nextIdx = cruiseSequenceIdx + 1;
+    const nextSlot = cruiseSequence[nextIdx];
+
+    if (!nextSlot) {
       setCruiseStep('complete');
       return;
     }
-    
-    // Go directly to next set input
+
+    setCruiseSequenceIdx(nextIdx);
     setCurrentReps('');
     setCurrentWeight('');
-    
-    if (!isLastSetOfExercise) {
-      setCruiseSetIdx(nextSet);
-      setCruiseStep('setInput');
-      setIsFullscreenTimer(false);
-    } else {
-      setCruiseExerciseIdx(cruiseExerciseIdx + 1);
-      setCruiseSetIdx(0);
-      setCruiseStep('setInput');
-      setIsFullscreenTimer(false);
-    }
+    setCruiseStep('setInput');
+    setIsFullscreenTimer(false);
   };
 
   const skipRest = () => {
     setTimerActive(false);
-    // Go directly to next set input (skip the timer)
-    // cruiseSetIdx is already the next set index (set by nextSetOrRest)
+    // Cursor already points at the next set
     setCurrentReps('');
     setCurrentWeight('');
     setCruiseStep('setInput');
@@ -1126,7 +1095,7 @@ export default function LogNewPage() {
 
   const buildResults = () => {
     const type = workoutType;
-    if (type === "bodybuilding") return JSON.stringify(bbResults);
+    if (type === "bodybuilding") return JSON.stringify(normalizeSupersetFlags(bbResults));
     if (type === "amrap") return JSON.stringify({ rounds: parseInt(amrapRounds) || 0, partialReps: parseInt(amrapPartialReps) || 0, freeText: cfText || undefined });
     if (type === "emom") return JSON.stringify({ score: emomScore, freeText: cfText || undefined });
     if (type === "rft") return JSON.stringify({ time: rftTime, freeText: cfText || undefined });
@@ -1189,6 +1158,13 @@ export default function LogNewPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!workoutName) return;
+    if (workoutType === "bodybuilding") {
+      const supersetError = validateSupersetSets(bbResults, ex => ex.sets.length);
+      if (supersetError) {
+        toast({ title: "Invalid supersets", description: supersetError, variant: "destructive" });
+        return;
+      }
+    }
     setIsSubmitting(true);
     try {
       let confirmedLocation: string | null = null;
@@ -1231,6 +1207,20 @@ export default function LogNewPage() {
   };
 
   const isCrossfit = ["amrap", "emom", "rft"].includes(workoutType);
+  const bbGroups = buildSupersetGroups(bbResults);
+  const nextCruiseSlot = cruiseSequence[cruiseSequenceIdx + 1] ?? null;
+  const staysInSupersetRound =
+    !!cruiseSlot &&
+    !!nextCruiseSlot &&
+    nextCruiseSlot.groupIdx === cruiseSlot.groupIdx &&
+    nextCruiseSlot.setIdx === cruiseSlot.setIdx;
+  const saveButtonLabel = !nextCruiseSlot ? "Save & Finish" : staysInSupersetRound ? "Save & Next" : "Save & Rest";
+
+  const updateBbSuperset = (i: number, checked: boolean) => {
+    setBbResults(prev => prev.map((ex, idx) =>
+      idx === i ? { ...ex, supersetWithNext: checked || undefined } : ex
+    ));
+  };
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300 max-w-2xl">
@@ -1255,14 +1245,7 @@ export default function LogNewPage() {
               </div>
               {workoutType === "bodybuilding" && (
                 <Button type="button" variant="outline" size="sm" className="font-mono uppercase text-xs gap-1"
-                  onClick={() => {
-                    if (bbResults.length === 0) {
-                      toast({ title: 'No exercises', description: 'Add exercises first', variant: 'destructive' });
-                      return;
-                    }
-                    setIsCruiseActive(true);
-                    setCruiseStep('restInput');
-                  }}
+                  onClick={openCruise}
                 >
                   <PlayCircle className="h-3 w-3" /> Cruise
                 </Button>
@@ -1283,14 +1266,7 @@ export default function LogNewPage() {
               <CardTitle className="font-mono text-sm uppercase tracking-wider text-muted-foreground">Session Info</CardTitle>
               {workoutType === "bodybuilding" && (
                 <Button type="button" variant="outline" size="sm" className="font-mono uppercase text-xs gap-1"
-                  onClick={() => {
-                    if (bbResults.length === 0) {
-                      toast({ title: 'No exercises', description: 'Add exercises first', variant: 'destructive' });
-                      return;
-                    }
-                    setIsCruiseActive(true);
-                    setCruiseStep('restInput');
-                  }}
+                  onClick={openCruise}
                 >
                   <PlayCircle className="h-3 w-3" /> Cruise
                 </Button>
@@ -1362,42 +1338,77 @@ export default function LogNewPage() {
               </Button>
             </CardHeader>
             <CardContent className="space-y-4">
-              {bbResults.map((ex, i) => (
-                <div key={i} className="p-4 rounded border border-border space-y-2">
-                  <div className="flex items-center gap-2">
-                    <Input
-                      value={ex.exerciseName}
-                      onChange={e => setBbResults(bbResults.map((r, ri) => ri === i ? { ...r, exerciseName: e.target.value } : r))}
-                      placeholder="Exercise name"
-                      className="font-mono"
-                    />
-                    <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive"
-                      onClick={() => setBbResults(bbResults.filter((_, ri) => ri !== i))}>
-                      <X className="h-4 w-4" />
-                    </Button>
-                  </div>
-                  <PrevWeightHint exerciseName={ex.exerciseName} prevMap={prevMap} />
-                  <div className="space-y-2 pt-1">
-                    {ex.sets.map((set, si) => (
-                      <div key={si} className="flex items-center gap-2 pl-4">
-                        <span className="font-mono text-xs text-muted-foreground w-12">Set {si + 1}</span>
-                        <Input type="number" value={set.reps || ""} onChange={e => setBbResults(bbResults.map((r, ri) => ri === i ? { ...r, sets: r.sets.map((s, sj) => sj === si ? { ...s, reps: parseInt(e.target.value) || 0 } : s) } : r))} placeholder="Reps" className="font-mono h-8 w-20" />
-                        <Input type="number" value={set.weight || ""} onChange={e => setBbResults(bbResults.map((r, ri) => ri === i ? { ...r, sets: r.sets.map((s, sj) => sj === si ? { ...s, weight: parseFloat(e.target.value) || 0 } : s) } : r))} placeholder="kg" className="font-mono h-8 w-20" />
-                        {ex.sets.length > 1 && (
-                          <Button type="button" variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground"
-                            onClick={() => setBbResults(bbResults.map((r, ri) => ri === i ? { ...r, sets: r.sets.filter((_, sj) => sj !== si) } : r))}>
-                            <X className="h-3 w-3" />
-                          </Button>
-                        )}
+              {bbGroups.map(group => {
+                const renderExercise = (i: number) => {
+                  const ex = bbResults[i];
+                  return (
+                    <div key={i} className="p-4 rounded border border-border space-y-2">
+                      <div className="flex items-center gap-2">
+                        <Input
+                          value={ex.exerciseName}
+                          onChange={e => setBbResults(bbResults.map((r, ri) => ri === i ? { ...r, exerciseName: e.target.value } : r))}
+                          placeholder="Exercise name"
+                          className="font-mono"
+                        />
+                        <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive"
+                          onClick={() => setBbResults(removeExerciseAt(bbResults, i))}>
+                          <X className="h-4 w-4" />
+                        </Button>
                       </div>
-                    ))}
-                    <Button type="button" variant="ghost" size="sm" className="font-mono uppercase text-xs text-muted-foreground ml-4 gap-1"
-                      onClick={() => setBbResults(bbResults.map((r, ri) => ri === i ? { ...r, sets: [...r.sets, { reps: 0, weight: 0 }] } : r))}>
-                      <Plus className="h-3 w-3" /> Add Set
-                    </Button>
+                      <PrevWeightHint exerciseName={ex.exerciseName} prevMap={prevMap} />
+                      <div className={`flex items-center gap-2 ${i === bbResults.length - 1 ? "opacity-50" : ""}`}>
+                        <input
+                          type="checkbox"
+                          id={`log-superset-${i}`}
+                          checked={!!ex.supersetWithNext}
+                          disabled={i === bbResults.length - 1}
+                          onChange={e => updateBbSuperset(i, e.target.checked)}
+                          className="accent-primary h-3.5 w-3.5"
+                        />
+                        <label htmlFor={`log-superset-${i}`} className={`font-mono text-[10px] uppercase text-muted-foreground flex items-center gap-1 ${i === bbResults.length - 1 ? "cursor-not-allowed" : "cursor-pointer"}`}>
+                          <Link2 className="h-3 w-3" /> Superset with next{i === bbResults.length - 1 ? " (add another exercise)" : ""}
+                        </label>
+                      </div>
+                      <div className="space-y-2 pt-1">
+                        {ex.sets.map((set, si) => (
+                          <div key={si} className="flex items-center gap-2 pl-4">
+                            <span className="font-mono text-xs text-muted-foreground w-12">Set {si + 1}</span>
+                            <Input type="number" value={set.reps || ""} onChange={e => setBbResults(bbResults.map((r, ri) => ri === i ? { ...r, sets: r.sets.map((s, sj) => sj === si ? { ...s, reps: parseInt(e.target.value) || 0 } : s) } : r))} placeholder="Reps" className="font-mono h-8 w-20" />
+                            <Input type="number" value={set.weight || ""} onChange={e => setBbResults(bbResults.map((r, ri) => ri === i ? { ...r, sets: r.sets.map((s, sj) => sj === si ? { ...s, weight: parseFloat(e.target.value) || 0 } : s) } : r))} placeholder="kg" className="font-mono h-8 w-20" />
+                            {ex.sets.length > 1 && (
+                              <Button type="button" variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground"
+                                onClick={() => setBbResults(bbResults.map((r, ri) => ri === i ? { ...r, sets: r.sets.filter((_, sj) => sj !== si) } : r))}>
+                                <X className="h-3 w-3" />
+                              </Button>
+                            )}
+                          </div>
+                        ))}
+                        <Button type="button" variant="ghost" size="sm" className="font-mono uppercase text-xs text-muted-foreground ml-4 gap-1"
+                          onClick={() => setBbResults(bbResults.map((r, ri) => ri === i ? { ...r, sets: [...r.sets, { reps: 0, weight: 0 }] } : r))}>
+                          <Plus className="h-3 w-3" /> Add Set
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                };
+
+                if (!group.isSuperset) return renderExercise(group.indices[0]);
+
+                const setCounts = group.exercises.map(ex => ex.sets.length);
+                const mismatch = setCounts.some(count => count !== setCounts[0]);
+                return (
+                  <div key={`log-superset-group-${group.indices[0]}`} className="rounded-md border border-primary/40 bg-primary/5 p-2 space-y-3">
+                    <div className="flex items-center gap-2 px-1">
+                      <Link2 className="h-3.5 w-3.5 text-primary" />
+                      <span className="font-mono text-[10px] uppercase tracking-widest text-primary">{group.label}</span>
+                      {mismatch && (
+                        <span className="font-mono text-[10px] text-destructive ml-auto">All exercises need the same number of sets</span>
+                      )}
+                    </div>
+                    {group.indices.map(renderExercise)}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </CardContent>
           </Card>
         )}
@@ -1599,6 +1610,7 @@ export default function LogNewPage() {
                     ))}
                   </div>
                   <Button
+                    type="button"
                     variant="ghost"
                     size="lg"
                     onClick={() => { setIsFullscreenTimer(false); setIsCruiseActive(false); }}
@@ -1610,14 +1622,25 @@ export default function LogNewPage() {
               )}
 
               {/* Set Input Step */}
-              {cruiseStep === 'setInput' && bbResults.length > 0 && cruiseExerciseIdx < bbResults.length && (
+              {cruiseStep === 'setInput' && cruiseSlot && bbResults[cruiseSlot.exerciseIdx] && (
                 <div className="space-y-4">
+                  {cruiseSlot.isSuperset && (
+                    <div className="flex items-center justify-center gap-2 font-mono text-xs uppercase tracking-widest text-blue-300">
+                      <Link2 className="h-3.5 w-3.5" />
+                      {cruiseSlot.label} · Exercise {cruiseSlot.supersetPosition}/{cruiseSlot.supersetSize}
+                    </div>
+                  )}
                   <h2 className="text-2xl font-bold text-white truncate">
-                    {bbResults[cruiseExerciseIdx].exerciseName || `Exercise ${cruiseExerciseIdx + 1}`}
+                    {bbResults[cruiseSlot.exerciseIdx].exerciseName || `Exercise ${cruiseSlot.exerciseIdx + 1}`}
                   </h2>
                   <p className="text-lg text-gray-300">
-                    Set {cruiseSetIdx + 1} of {bbResults[cruiseExerciseIdx].sets.length}
+                    Set {cruiseSlot.setIdx + 1} of {bbResults[cruiseSlot.exerciseIdx].sets.length}
                   </p>
+                  {staysInSupersetRound && nextCruiseSlot && (
+                    <p className="text-sm text-gray-400">
+                      No rest — next: {bbResults[nextCruiseSlot.exerciseIdx]?.exerciseName || `Exercise ${nextCruiseSlot.exerciseIdx + 1}`}
+                    </p>
+                  )}
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-2">
                       <Label className="text-base text-gray-300">Reps</Label>
@@ -1643,17 +1666,18 @@ export default function LogNewPage() {
                   </div>
                   <div className="flex gap-3">
                     <Button
+                      type="button"
                       onClick={() => {
                         saveSet();
                         nextSetOrRest();
                       }}
                       className="flex-1 text-lg py-4"
                     >
-                      Save & Rest
+                      {saveButtonLabel}
                     </Button>
                   </div>
                   <div className="flex gap-2 pt-2">
-                    <Button variant="outline" size="lg" className="flex-1 text-base bg-white/10 border-white/30 hover:bg-white/20 text-white" onClick={skipSet}>
+                    <Button type="button" variant="outline" size="lg" className="flex-1 text-base bg-white/10 border-white/30 hover:bg-white/20 text-white" onClick={skipSet}>
                       <SkipForward className="h-5 w-5" />
                       <span className="ml-1">Skip</span>
                     </Button>
@@ -1663,7 +1687,7 @@ export default function LogNewPage() {
                     <div className="pt-4 border-t border-white/10">
                       <p className="text-xs text-white/60 uppercase tracking-wider mb-2">Previous workouts</p>
                       <div className="space-y-2">
-                        {getPreviousWorkoutsForExercise(bbResults[cruiseExerciseIdx].exerciseName).map((workout, idx) => (
+                        {getPreviousWorkoutsForExercise(bbResults[cruiseSlot.exerciseIdx].exerciseName).map((workout, idx) => (
                           <div key={idx} className="flex items-start gap-2 text-xs font-mono text-white/60">
                             <span className="w-20 text-left pt-0.5">{workout.date}</span>
                             <span className="flex-1">
@@ -1690,13 +1714,13 @@ export default function LogNewPage() {
               )}
 
               {/* Timer Step */}
-              {cruiseStep === 'timer' && (
+              {cruiseStep === 'timer' && cruiseSlot && (
                 <div className="space-y-4">
                   <h2 className="text-2xl font-bold text-white">Rest Time</h2>
                   <p className="text-lg text-gray-300">
-                    Next: {cruiseSetIdx < bbResults[cruiseExerciseIdx]?.sets.length
-                      ? `Set ${cruiseSetIdx + 1} of ${bbResults[cruiseExerciseIdx].sets.length}`
-                      : bbResults[cruiseExerciseIdx + 1]?.exerciseName || 'Next exercise'}
+                    Next: {cruiseSlot.isSuperset
+                      ? `${cruiseSlot.label} (${cruiseSlot.supersetPosition}/${cruiseSlot.supersetSize}) · `
+                      : ''}{bbResults[cruiseSlot.exerciseIdx]?.exerciseName || `Exercise ${cruiseSlot.exerciseIdx + 1}`} — Set {cruiseSlot.setIdx + 1} of {bbResults[cruiseSlot.exerciseIdx]?.sets.length}
                   </p>
                   
                   {/* Progress bar */}
@@ -1711,13 +1735,13 @@ export default function LogNewPage() {
                     {Math.floor(timeLeft / 60)}:{String(timeLeft % 60).padStart(2, '0')}
                   </div>
                   <div className="flex gap-2 pt-4">
-                    <Button variant="outline" size="lg" className="flex-1 text-base" onClick={() => {
+                    <Button type="button" variant="outline" size="lg" className="flex-1 text-base" onClick={() => {
                       setIsPaused(!isPaused);
                     }}>
                       {isPaused ? <Check className="h-5 w-5" /> : <PauseCircle className="h-5 w-5" />}
                       <span className="ml-1">{isPaused ? 'Resume' : 'Pause'}</span>
                     </Button>
-                    <Button variant="outline" size="lg" className="flex-1 text-base" onClick={skipRest}>
+                    <Button type="button" variant="outline" size="lg" className="flex-1 text-base" onClick={skipRest}>
                       <SkipForward className="h-5 w-5" />
                       <span className="ml-1">Skip</span>
                     </Button>
@@ -1730,7 +1754,7 @@ export default function LogNewPage() {
                 <div className="space-y-6">
                   <h2 className="text-4xl font-bold text-green-400">Workout Complete! <Check className="h-10 w-10 inline" /></h2>
                   <p className="text-xl text-gray-300">All exercises logged successfully</p>
-                  <Button onClick={() => { setIsFullscreenTimer(false); setIsCruiseActive(false); }} className="w-full text-lg py-4">
+                  <Button type="button" onClick={() => { setIsFullscreenTimer(false); setIsCruiseActive(false); }} className="w-full text-lg py-4">
                     Back to Edit
                   </Button>
                 </div>

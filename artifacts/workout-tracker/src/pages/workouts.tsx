@@ -12,7 +12,8 @@ import { WorkoutBadge } from "@/components/ui/workout-badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Link } from "wouter";
-import { Plus, Trash2, ChevronRight, Dumbbell, Timer, Play, Edit, Lock, Download, History, Star, TrendingUp, Mountain, Bike, Heart, Funnel } from "lucide-react";
+import { Plus, Trash2, ChevronRight, Dumbbell, Timer, Play, Edit, Lock, Download, History, Star, TrendingUp, Mountain, Bike, Heart, Funnel, Link2 } from "lucide-react";
+import { buildSupersetGroups } from "@/lib/supersets";
 import { format, parseISO } from "date-fns";
 import { KomootImportDialog } from "@/components/komoot-import-dialog";
 import { CrossfitImportDialog } from "@/components/crossfit-import-dialog";
@@ -181,25 +182,41 @@ function ExerciseList({ type, raw }: { type: string; raw: string }) {
     return <p className="font-mono text-sm text-muted-foreground italic">No exercises defined.</p>;
   }
 
+  const renderExercise = (i: number) => {
+    const ex = parsed[i];
+    return (
+      <div key={i} className="flex items-center justify-between py-2 px-3 rounded border border-border">
+        <div className="flex items-center gap-3">
+          <span className="font-mono text-[11px] text-muted-foreground w-4 shrink-0">{i + 1}</span>
+          <span className="font-bold text-sm">{ex.name}</span>
+        </div>
+        <div className="font-mono text-[11px] text-muted-foreground flex gap-3">
+          {ex.sets && <span>{ex.sets}×</span>}
+          {ex.reps && <span>{ex.reps} reps</span>}
+          {ex.weight > 0 && <span>{ex.weight} kg</span>}
+          {ex.reps_per_round && <span>{ex.reps_per_round} reps/rd</span>}
+          {ex.distance && <span>{ex.distance}{type === "cardio" ? " km" : ""}</span>}
+          {ex.duration && <span>{ex.duration} min</span>}
+          {ex.zone && ex.zone !== "none" && <span className="text-primary">{ex.zone}</span>}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-1.5">
-      {parsed.map((ex: any, i: number) => (
-        <div key={i} className="flex items-center justify-between py-2 px-3 rounded border border-border">
-          <div className="flex items-center gap-3">
-            <span className="font-mono text-[11px] text-muted-foreground w-4 shrink-0">{i + 1}</span>
-            <span className="font-bold text-sm">{ex.name}</span>
+      {buildSupersetGroups(parsed).map(group => {
+        if (!group.isSuperset) return renderExercise(group.indices[0]);
+        return (
+          <div key={`superset-${group.indices[0]}`} className="rounded border border-primary/40 bg-primary/5 p-1.5 space-y-1.5">
+            <div className="flex items-center gap-1.5 px-1.5 pt-1">
+              <Link2 className="h-3 w-3 text-primary" />
+              <span className="font-mono text-[10px] uppercase tracking-widest text-primary">{group.label}</span>
+            </div>
+            {group.indices.map(renderExercise)}
           </div>
-          <div className="font-mono text-[11px] text-muted-foreground flex gap-3">
-            {ex.sets && <span>{ex.sets}×</span>}
-            {ex.reps && <span>{ex.reps} reps</span>}
-            {ex.weight > 0 && <span>{ex.weight} kg</span>}
-            {ex.reps_per_round && <span>{ex.reps_per_round} reps/rd</span>}
-            {ex.distance && <span>{ex.distance}{type === "cardio" ? " km" : ""}</span>}
-            {ex.duration && <span>{ex.duration} min</span>}
-            {ex.zone && ex.zone !== "none" && <span className="text-primary">{ex.zone}</span>}
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

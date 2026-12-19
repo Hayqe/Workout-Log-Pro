@@ -5,7 +5,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { WorkoutBadge } from "@/components/ui/workout-badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowLeft, Edit, Trash2, Play, Timer } from "lucide-react";
+import { ArrowLeft, Edit, Trash2, Play, Timer, Link2 } from "lucide-react";
+import { buildSupersetGroups } from "@/lib/supersets";
 
 export default function WorkoutDetailPage() {
   const [, params] = useRoute("/workouts/:id");
@@ -113,22 +114,38 @@ export default function WorkoutDetailPage() {
             <p className="text-muted-foreground font-mono text-sm">No exercises defined.</p>
           ) : (
             <div className="space-y-2">
-              {exercises.map((ex: any, i: number) => (
-                <div key={i} className="flex items-center justify-between p-3 rounded border border-border">
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono text-xs text-muted-foreground">{i + 1}</span>
-                    <span className="font-bold text-sm">{ex.name}</span>
+              {buildSupersetGroups(exercises).map(group => {
+                const renderExercise = (i: number) => {
+                  const ex = exercises[i];
+                  return (
+                    <div key={i} className="flex items-center justify-between p-3 rounded border border-border">
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono text-xs text-muted-foreground">{i + 1}</span>
+                        <span className="font-bold text-sm">{ex.name}</span>
+                      </div>
+                      <div className="font-mono text-xs text-muted-foreground flex gap-3">
+                        {ex.sets && <span>{ex.sets} sets</span>}
+                        {ex.reps && <span>{ex.reps} reps</span>}
+                        {ex.weight > 0 && <span>{ex.weight} kg</span>}
+                        {ex.reps_per_round && <span>{ex.reps_per_round} reps/rd</span>}
+                        {ex.distance && <span>{ex.distance}</span>}
+                        {ex.duration && <span>{ex.duration} min</span>}
+                      </div>
+                    </div>
+                  );
+                };
+
+                if (!group.isSuperset) return renderExercise(group.indices[0]);
+                return (
+                  <div key={`superset-${group.indices[0]}`} className="rounded border border-primary/40 bg-primary/5 p-1.5 space-y-1.5">
+                    <div className="flex items-center gap-1.5 px-1.5 pt-1">
+                      <Link2 className="h-3 w-3 text-primary" />
+                      <span className="font-mono text-[10px] uppercase tracking-widest text-primary">{group.label}</span>
+                    </div>
+                    {group.indices.map(renderExercise)}
                   </div>
-                  <div className="font-mono text-xs text-muted-foreground flex gap-3">
-                    {ex.sets && <span>{ex.sets} sets</span>}
-                    {ex.reps && <span>{ex.reps} reps</span>}
-                    {ex.weight > 0 && <span>{ex.weight} kg</span>}
-                    {ex.reps_per_round && <span>{ex.reps_per_round} reps/rd</span>}
-                    {ex.distance && <span>{ex.distance}</span>}
-                    {ex.duration && <span>{ex.duration} min</span>}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </CardContent>

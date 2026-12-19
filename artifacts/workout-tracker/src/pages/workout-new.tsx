@@ -9,9 +9,10 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ExerciseAutocomplete } from "@/components/ui/exercise-autocomplete";
-import { ArrowLeft, Plus, X } from "lucide-react";
+import { ArrowLeft, Link2, Plus, X } from "lucide-react";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
+import { buildSupersetGroups, normalizeSupersetFlags, removeExerciseAt, validateSupersetSets } from "@/lib/supersets";
 
 const WORKOUT_TYPES = [
   { value: "bodybuilding", label: "Bodybuilding" },
@@ -33,6 +34,7 @@ type Exercise = {
   distance?: string;
   duration?: number;
   zone?: string;
+  supersetWithNext?: boolean;
 };
 
 export default function WorkoutNewPage() {
@@ -52,9 +54,12 @@ export default function WorkoutNewPage() {
   const [cfDescription, setCfDescription] = useState("");
 
   const handleAddExercise = () => setExercises([...exercises, { name: "" }]);
-  const handleRemoveExercise = (i: number) => setExercises(exercises.filter((_, idx) => idx !== i));
+  const handleRemoveExercise = (i: number) => setExercises(removeExerciseAt(exercises, i));
   const updateExercise = (i: number, field: string, value: string | number | boolean) => {
     setExercises(exercises.map((ex, idx) => idx === i ? { ...ex, [field]: value } : ex));
+  };
+  const updateSuperset = (i: number, checked: boolean) => {
+    setExercises(exercises.map((ex, idx) => idx === i ? { ...ex, supersetWithNext: checked || undefined } : ex));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -62,7 +67,15 @@ export default function WorkoutNewPage() {
     if (!name || !type) return;
 
     const isCrossfit = ["amrap", "emom", "rft"].includes(type);
-    const filteredExercises = exercises.filter(ex => ex.name.trim());
+    const filteredExercises = normalizeSupersetFlags(exercises.filter(ex => ex.name.trim()));
+
+    if (type === "bodybuilding") {
+      const supersetError = validateSupersetSets(filteredExercises, ex => ex.sets || 3);
+      if (supersetError) {
+        toast({ title: "Invalid supersets", description: supersetError, variant: "destructive" });
+        return;
+      }
+    }
     // CrossFit: save both freeText description and individual exercises
     const exercisesJson = isCrossfit
       ? JSON.stringify({ freeText: cfDescription, exercises: filteredExercises })
@@ -94,6 +107,7 @@ export default function WorkoutNewPage() {
   const isBodybuilding = type === "bodybuilding";
   const isCrossfit = ["amrap", "emom", "rft"].includes(type);
   const isCardio = type === "cardio";
+  const exerciseGroups = buildSupersetGroups(exercises);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300 max-w-2xl">
@@ -236,84 +250,119 @@ export default function WorkoutNewPage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              {exercises.map((ex, i) => (
-                <div key={i} className="space-y-3 p-4 rounded border border-border bg-background/50">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-muted-foreground w-4">{i + 1}</span>
-                    <ExerciseAutocomplete
-                      value={ex.name}
-                      onChange={val => updateExercise(i, "name", val)}
-                      category={isCardio ? "cardio" : "bodybuilding"}
-                      placeholder={isCardio ? "e.g. Cycling, Running" : "Exercise name"}
-                    />
-                    {exercises.length > 1 && (
-                      <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => handleRemoveExercise(i)}>
-                        <X className="h-4 w-4" />
-                      </Button>
-                    )}
-                  </div>
-
-                  {/* Bodybuilding: sets / reps / weight */}
-                  {isBodybuilding && (
-                    <div className="space-y-2 pl-6">
-                      <div className="grid grid-cols-3 gap-2">
-                        <div>
-                          <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Sets</Label>
-                          <Input type="number" value={ex.sets || ""} onChange={e => updateExercise(i, "sets", parseInt(e.target.value))} placeholder="4" className="font-mono h-8 mt-1" />
-                        </div>
-                        <div>
-                          <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-                            {ex.maxReps ? "Min Reps" : "Reps"}
-                          </Label>
-                          <Input type="number" value={ex.reps || ""} onChange={e => updateExercise(i, "reps", parseInt(e.target.value))} placeholder="8" className="font-mono h-8 mt-1" />
-                        </div>
-                        <div>
-                          <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Weight (kg)</Label>
-                          <Input type="number" value={ex.weight || ""} onChange={e => updateExercise(i, "weight", parseFloat(e.target.value))} placeholder="leave empty" className="font-mono h-8 mt-1" />
-                        </div>
-                      </div>
+              {exerciseGroups.map(group => {
+                const renderExercise = (i: number) => {
+                  const ex = exercises[i];
+                  return (
+                    <div key={i} className="space-y-3 p-4 rounded border border-border bg-background/50">
                       <div className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          id={`maxreps-${i}`}
-                          checked={!!ex.maxReps}
-                          onChange={e => updateExercise(i, "maxReps", e.target.checked)}
-                          className="accent-primary h-3.5 w-3.5"
+                        <span className="font-mono text-xs text-muted-foreground w-4">{i + 1}</span>
+                        <ExerciseAutocomplete
+                          value={ex.name}
+                          onChange={val => updateExercise(i, "name", val)}
+                          category={isCardio ? "cardio" : "bodybuilding"}
+                          placeholder={isCardio ? "e.g. Cycling, Running" : "Exercise name"}
                         />
-                        <label htmlFor={`maxreps-${i}`} className="font-mono text-[10px] uppercase text-muted-foreground cursor-pointer">
-                          Max reps (last set)
-                        </label>
+                        {exercises.length > 1 && (
+                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => handleRemoveExercise(i)}>
+                            <X className="h-4 w-4" />
+                          </Button>
+                        )}
                       </div>
-                    </div>
-                  )}
 
-                  {/* Cardio: distance / duration / zone */}
-                  {isCardio && (
-                    <div className="grid grid-cols-3 gap-2 pl-6">
-                      <div>
-                        <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Distance</Label>
-                        <Input value={ex.distance || ""} onChange={e => updateExercise(i, "distance", e.target.value)} placeholder="5km" className="font-mono h-8 mt-1" />
-                      </div>
-                      <div>
-                        <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Duration (min)</Label>
-                        <Input type="number" value={ex.duration || ""} onChange={e => updateExercise(i, "duration", parseInt(e.target.value))} placeholder="30" className="font-mono h-8 mt-1" />
-                      </div>
-                      <div>
-                        <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Zone</Label>
-                        <Select value={ex.zone || "none"} onValueChange={val => updateExercise(i, "zone", val === "none" ? "" : val)}>
-                          <SelectTrigger className="font-mono h-8 mt-1 text-xs">
-                            <SelectValue placeholder="—" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="none" className="font-mono text-xs">None</SelectItem>
-                            {ZONES.map(z => <SelectItem key={z} value={z} className="font-mono text-xs">{z}</SelectItem>)}
-                          </SelectContent>
-                        </Select>
-                      </div>
+                      {/* Bodybuilding: sets / reps / weight */}
+                      {isBodybuilding && (
+                        <div className="space-y-2 pl-6">
+                          <div className="grid grid-cols-3 gap-2">
+                            <div>
+                              <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Sets</Label>
+                              <Input type="number" value={ex.sets || ""} onChange={e => updateExercise(i, "sets", parseInt(e.target.value))} placeholder="4" className="font-mono h-8 mt-1" />
+                            </div>
+                            <div>
+                              <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                                {ex.maxReps ? "Min Reps" : "Reps"}
+                              </Label>
+                              <Input type="number" value={ex.reps || ""} onChange={e => updateExercise(i, "reps", parseInt(e.target.value))} placeholder="8" className="font-mono h-8 mt-1" />
+                            </div>
+                            <div>
+                              <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Weight (kg)</Label>
+                              <Input type="number" value={ex.weight || ""} onChange={e => updateExercise(i, "weight", parseFloat(e.target.value))} placeholder="leave empty" className="font-mono h-8 mt-1" />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              id={`maxreps-${i}`}
+                              checked={!!ex.maxReps}
+                              onChange={e => updateExercise(i, "maxReps", e.target.checked)}
+                              className="accent-primary h-3.5 w-3.5"
+                            />
+                            <label htmlFor={`maxreps-${i}`} className="font-mono text-[10px] uppercase text-muted-foreground cursor-pointer">
+                              Max reps (last set)
+                            </label>
+                          </div>
+                          <div className={`flex items-center gap-2 ${i === exercises.length - 1 ? "opacity-50" : ""}`}>
+                            <input
+                              type="checkbox"
+                              id={`superset-${i}`}
+                              checked={!!ex.supersetWithNext}
+                              disabled={i === exercises.length - 1}
+                              onChange={e => updateSuperset(i, e.target.checked)}
+                              className="accent-primary h-3.5 w-3.5"
+                            />
+                            <label htmlFor={`superset-${i}`} className={`font-mono text-[10px] uppercase text-muted-foreground flex items-center gap-1 ${i === exercises.length - 1 ? "cursor-not-allowed" : "cursor-pointer"}`}>
+                              <Link2 className="h-3 w-3" /> Superset with next{i === exercises.length - 1 ? " (add another exercise)" : ""}
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Cardio: distance / duration / zone */}
+                      {isCardio && (
+                        <div className="grid grid-cols-3 gap-2 pl-6">
+                          <div>
+                            <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Distance</Label>
+                            <Input value={ex.distance || ""} onChange={e => updateExercise(i, "distance", e.target.value)} placeholder="5km" className="font-mono h-8 mt-1" />
+                          </div>
+                          <div>
+                            <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Duration (min)</Label>
+                            <Input type="number" value={ex.duration || ""} onChange={e => updateExercise(i, "duration", parseInt(e.target.value))} placeholder="30" className="font-mono h-8 mt-1" />
+                          </div>
+                          <div>
+                            <Label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Zone</Label>
+                            <Select value={ex.zone || "none"} onValueChange={val => updateExercise(i, "zone", val === "none" ? "" : val)}>
+                              <SelectTrigger className="font-mono h-8 mt-1 text-xs">
+                                <SelectValue placeholder="—" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="none" className="font-mono text-xs">None</SelectItem>
+                                {ZONES.map(z => <SelectItem key={z} value={z} className="font-mono text-xs">{z}</SelectItem>)}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              ))}
+                  );
+                };
+
+                if (!group.isSuperset) return renderExercise(group.indices[0]);
+
+                const setCounts = group.exercises.map(ex => ex.sets || 3);
+                const mismatch = setCounts.some(count => count !== setCounts[0]);
+                return (
+                  <div key={`superset-${group.indices[0]}`} className="rounded-md border border-primary/40 bg-primary/5 p-2 space-y-3">
+                    <div className="flex items-center gap-2 px-1">
+                      <Link2 className="h-3.5 w-3.5 text-primary" />
+                      <span className="font-mono text-[10px] uppercase tracking-widest text-primary">{group.label}</span>
+                      {mismatch && (
+                        <span className="font-mono text-[10px] text-destructive ml-auto">All exercises need the same number of sets</span>
+                      )}
+                    </div>
+                    {group.indices.map(renderExercise)}
+                  </div>
+                );
+              })}
               <Button type="button" variant="outline" size="sm" onClick={handleAddExercise} className="font-mono uppercase text-xs gap-1 w-full">
                 <Plus className="h-3 w-3" /> Add movement
               </Button>
