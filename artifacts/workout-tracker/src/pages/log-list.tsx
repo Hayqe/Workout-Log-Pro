@@ -8,8 +8,9 @@ import { SportTag } from "@/components/ui/sport-tag";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Link } from "wouter";
-import { Plus, ChevronRight, Trash2, Pencil, Clock, Star, History, Bike, Heart, Mountain, Timer, MapPin, Wind, Droplets, Thermometer, Funnel } from "lucide-react";
+import { Plus, ChevronRight, Trash2, Pencil, Clock, Star, History, Bike, Heart, Mountain, Timer, MapPin, Wind, Droplets, Thermometer, Funnel, Link2 } from "lucide-react";
 import { format } from "date-fns";
+import { buildSupersetGroups } from "@/lib/supersets";
 
 function kmhToBft(kmh: number): number {
   const thresholds = [1, 5.5, 11.9, 19.7, 28.7, 38.8, 49.9, 61.8, 74.6, 87.4, 102.4, 117.4];
@@ -58,6 +59,7 @@ function LogDetail({ log, workout }: { log: any; workout?: any }) {
   const isBb = log.workoutType === "bodybuilding";
   const isCf = ["amrap", "emom", "rft"].includes(log.workoutType);
   const isCardio = log.workoutType === "cardio";
+  const bbGroups = isBb && Array.isArray(results) ? buildSupersetGroups(results) : [];
 
   return (
     <div className="border-t border-border px-4 pb-4 pt-4 space-y-4 animate-in slide-in-from-top-2 duration-200">
@@ -81,20 +83,36 @@ function LogDetail({ log, workout }: { log: any; workout?: any }) {
       {/* Bodybuilding */}
       {isBb && Array.isArray(results) && results.length > 0 && (
         <div className="space-y-3">
-          {results.map((ex: any, i: number) => (
-            <div key={i} className="space-y-1.5">
-              <p className="font-bold text-sm">{ex.exerciseName}</p>
-              <div className="space-y-1 pl-4">
-                {ex.sets?.map((set: any, si: number) => (
-                  <div key={si} className="flex items-center gap-4 font-mono text-sm">
-                    <span className="text-muted-foreground text-[11px] w-10">Set {si + 1}</span>
-                    <span>{set.reps} reps</span>
-                    {set.weight > 0 && <span className="text-primary font-bold">{set.weight} kg</span>}
+          {bbGroups.map(group => {
+            const renderExercise = (i: number) => {
+              const ex = results[i];
+              return (
+                <div key={i} className="space-y-1.5">
+                  <p className="font-bold text-sm">{ex.exerciseName}</p>
+                  <div className="space-y-1 pl-4">
+                    {ex.sets?.map((set: any, si: number) => (
+                      <div key={si} className="flex items-center gap-4 font-mono text-sm">
+                        <span className="text-muted-foreground text-[11px] w-10">Set {si + 1}</span>
+                        <span>{set.reps} reps</span>
+                        {set.weight > 0 && <span className="text-primary font-bold">{set.weight} kg</span>}
+                      </div>
+                    ))}
                   </div>
-                ))}
+                </div>
+              );
+            };
+
+            if (!group.isSuperset) return renderExercise(group.indices[0]);
+            return (
+              <div key={`superset-${group.indices[0]}`} className="rounded-md border border-primary/40 bg-primary/5 p-2.5 space-y-2.5">
+                <div className="flex items-center gap-1.5">
+                  <Link2 className="h-3.5 w-3.5 text-primary" />
+                  <span className="font-mono text-[10px] uppercase tracking-widest text-primary">{group.label}</span>
+                </div>
+                {group.indices.map(renderExercise)}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
